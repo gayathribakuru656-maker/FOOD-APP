@@ -1683,6 +1683,54 @@
       flex-wrap: wrap;
     }
 
+    .tracker-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .cancel-order-btn {
+      padding: 9px 16px;
+      border: 1px solid var(--accent-red);
+      border-radius: 999px;
+      color: var(--accent-red);
+      font-weight: 700;
+    }
+
+    .cancel-order-btn:hover {
+      background: var(--accent-red);
+      color: #fff;
+    }
+
+    .food-rating {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-weight: 700;
+    }
+
+    .food-rating-stars {
+      display: flex;
+      gap: 2px;
+    }
+
+    .food-rating[hidden],
+    .food-rating-stars[hidden],
+    .food-rating #ratingThanks[hidden],
+    #cancelOrderBtn[hidden] {
+      display: none;
+    }
+
+    .food-rating-star {
+      padding: 2px;
+      color: #d97706;
+      font-size: 1.5rem;
+      line-height: 1;
+    }
+
     .sim-btn {
       padding: 6px 11px;
       border-radius: 999px;
@@ -2321,7 +2369,7 @@
             <text y="4" text-anchor="middle" fill="#fff" font-size="11">🛵</text>
           </g>
         </svg>
-        <div class="sim-controls">
+        <div class="sim-controls" id="demoControls" style="display:none;">
           <button type="button" class="sim-btn" id="simPauseBtn">Pause Auto-Sim</button>
           <button type="button" class="sim-btn" id="simNextBtn">Next Stage &rarr;</button>
           <button type="button" class="sim-btn" id="simSpeedBtn">Speed: 1x</button>
@@ -2354,6 +2402,21 @@
         <div class="info-panel">
           <h4>Live Activity Feed</h4>
           <div class="event-log" id="trackerEventLog"></div>
+        </div>
+      </div>
+
+      <div class="tracker-actions">
+        <button type="button" class="cancel-order-btn" id="cancelOrderBtn" hidden>Cancel Order</button>
+        <div class="food-rating" id="foodRating" hidden>
+          <span>How was your food?</span>
+          <div class="food-rating-stars" id="foodRatingStars" role="group" aria-label="Rate your food">
+            <button type="button" class="food-rating-star" data-rating="1" aria-label="1 star">★</button>
+            <button type="button" class="food-rating-star" data-rating="2" aria-label="2 stars">★</button>
+            <button type="button" class="food-rating-star" data-rating="3" aria-label="3 stars">★</button>
+            <button type="button" class="food-rating-star" data-rating="4" aria-label="4 stars">★</button>
+            <button type="button" class="food-rating-star" data-rating="5" aria-label="5 stars">★</button>
+          </div>
+          <span id="ratingThanks" role="status" hidden>Thanks for your feedback!</span>
         </div>
       </div>
     </div>
@@ -3182,12 +3245,16 @@
           logs: [],
           timer: null,
           totalPaid: 0,
-          itemCount: 0
+          itemCount: 0,
+          cancelled: false
         }
       };
 
       // ---------- DOM Refs ----------
       const $ = (sel) => document.querySelector(sel);
+      const isDemoMode = new URLSearchParams(window.location.search).get('demo') === 'true';
+      const demoControls = $('#demoControls');
+      if (demoControls) demoControls.style.display = isDemoMode ? 'flex' : 'none';
       const els = {
         searchInput: $('#searchInput'),
         searchClear: $('#searchClear'),
@@ -3820,9 +3887,12 @@
             paymentMethod: state.paymentMethod,
             contactless: state.contactless,
             totalPaid: totals.total,
-            items: state.cart.map(item => ({ ...item }))
+            items: state.cart.map(item => ({ ...item })),
+            status: 'Order Confirmed',
+            rating: null
           });
           renderOrdersBadge();
+          saveState();
           state.cart = [];
           state.promoCode = null;
           state.promoMessage = { text: '', ok: true };
@@ -3838,6 +3908,7 @@
         state.tracker.progressPct = 5;
         state.tracker.etaMins = 24;
         state.tracker.paused = false;
+        state.tracker.cancelled = false;
         state.tracker.logs = [{ time: nowTime(), text: TRACKER_STAGES[0].log }];
 
         els.trackOrderHeaderBtn.classList.add('active-order');
@@ -3853,14 +3924,25 @@
       function startTrackerLoop() {
         if (state.tracker.timer) clearInterval(state.tracker.timer);
         state.tracker.timer = setInterval(() => {
-          if (state.tracker.paused || state.tracker.stage >= 4) return;
+          if (state.tracker.paused || state.tracker.cancelled || state.tracker.stage >= 4) return;
           advanceTrackerTick(4 * state.tracker.speed);
         }, 650);
       }
 
+      function getCurrentOrder() {
+        return state.orderHistory.find(order => order.orderId === state.tracker.orderId);
+      }
+
+      function setCurrentOrderStatus(status) {
+        const order = getCurrentOrder();
+        if (!order) return;
+        order.status = status;
+        saveState();
+      }
+
       function advanceTrackerTick(deltaPct) {
         const t = state.tracker;
-        if (t.stage >= 4) return;
+        if (t.cancelled || t.stage >= 4) return;
 
         t.progressPct = Math.min(100, t.progressPct + deltaPct);
 
@@ -3876,6 +3958,7 @@
             t.logs.unshift({ time: nowTime(), text: TRACKER_STAGES[s].log });
           }
           t.stage = newStage;
+          setCurrentOrderStatus(TRACKER_STAGES[t.stage].title);
           showToast(`Order update: ${TRACKER_STAGES[t.stage].title}`);
         }
 
@@ -3894,11 +3977,17 @@
 
       function renderTracker() {
         const t = state.tracker;
+        const order = getCurrentOrder();
+        const orderStatus = t.cancelled ? 'Cancelled' : TRACKER_STAGES[t.stage].title;
         els.trackerOrderId.textContent = `Order #${t.orderId} • ${t.itemCount} item${t.itemCount === 1 ? '' : 's'} (${fmt(t.totalPaid)})`;
-        els.trackerTitle.textContent = TRACKER_STAGES[t.stage].title;
-        els.trackerEta.textContent = t.stage >= 4 ? 'Arrived!' : `${t.etaMins} min`;
-        els.mapStatusText.textContent = TRACKER_STAGES[t.stage].title;
+        els.trackerTitle.textContent = orderStatus;
+        els.trackerEta.textContent = t.cancelled ? 'Cancelled' : t.stage >= 4 ? 'Arrived!' : `${t.etaMins} min`;
+        els.mapStatusText.textContent = orderStatus;
         els.trackerAddressLabel.textContent = state.address;
+        $('#cancelOrderBtn').hidden = !order || t.cancelled || t.stage >= 4;
+        $('#foodRating').hidden = !order || t.cancelled || t.stage < 4;
+        $('#foodRatingStars').hidden = Boolean(order && order.rating);
+        $('#ratingThanks').hidden = !Boolean(order && order.rating);
         const gpsEl = $('#trackerGpsCoords');
         if (gpsEl) {
           gpsEl.textContent = `📡 ${state.location.mode}: ${state.location.lat.toFixed(4)}° N, ${state.location.lng.toFixed(4)}° E (${state.location.region})`;
@@ -3943,9 +4032,29 @@
 
         const nextBtn = $('#simNextBtn');
         if (nextBtn) {
-          nextBtn.disabled = t.stage >= 4;
-          nextBtn.style.opacity = t.stage >= 4 ? '0.45' : '1';
+          nextBtn.disabled = t.cancelled || t.stage >= 4;
+          nextBtn.style.opacity = t.cancelled || t.stage >= 4 ? '0.45' : '1';
         }
+      }
+
+      function cancelCurrentOrder() {
+        const order = getCurrentOrder();
+        if (!order || state.tracker.cancelled || state.tracker.stage >= 4) return;
+        if (!window.confirm('Are you sure you want to cancel this order?')) return;
+        state.tracker.cancelled = true;
+        state.tracker.logs.unshift({ time: nowTime(), text: 'Order cancelled by customer.' });
+        setCurrentOrderStatus('Cancelled');
+        renderTracker();
+        renderOrderHistoryModal();
+        showToast('Order cancelled.');
+      }
+
+      function rateCurrentOrder(rating) {
+        const order = getCurrentOrder();
+        if (!order || state.tracker.stage < 4 || order.rating || rating < 1 || rating > 5) return;
+        order.rating = rating;
+        saveState();
+        renderTracker();
       }
 
       // ---------- Overlay Controls ----------
@@ -3966,20 +4075,24 @@
           `;
           return;
         }
-        els.ordersHistoryList.innerHTML = state.orderHistory.map((ord, idx) => `
-          <div class="order-history-card">
-            <div class="order-history-top">
-              <span>Order #${escapeHtml(ord.orderId)}</span>
-              <span>${fmt(ord.totalPaid)}</span>
+        els.ordersHistoryList.innerHTML = state.orderHistory.map((ord, idx) => {
+          const status = ord.status || 'Delivered';
+          return `
+            <div class="order-history-card">
+              <div class="order-history-top">
+                <span>Order #${escapeHtml(ord.orderId)}</span>
+                <span>${fmt(ord.totalPaid)}</span>
+              </div>
+              <div style="color:var(--ink-muted);font-size:0.78rem;">${escapeHtml(ord.time)} &bull; ${escapeHtml(ord.paymentMethod)}</div>
+              <div style="font-size:0.78rem;font-weight:700;color:${status === 'Cancelled' ? 'var(--accent-red)' : 'var(--accent-green)'};">${escapeHtml(status)}</div>
+              <div style="color:var(--ink-muted);font-size:0.78rem;">📍 ${escapeHtml(ord.address)}</div>
+              <div style="font-size:0.8rem;">${ord.items.map(i => `${i.qty}× ${escapeHtml(i.name)}`).join(', ')}</div>
+              <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+                <button type="button" class="btn-quick-add" data-reorder="${idx}">↻ Reorder</button>
+              </div>
             </div>
-            <div style="color:var(--ink-muted);font-size:0.78rem;">${escapeHtml(ord.time)} &bull; ${escapeHtml(ord.paymentMethod)}</div>
-            <div style="color:var(--ink-muted);font-size:0.78rem;">📍 ${escapeHtml(ord.address)}</div>
-            <div style="font-size:0.8rem;">${ord.items.map(i => `${i.qty}× ${escapeHtml(i.name)}`).join(', ')}</div>
-            <div style="display:flex;justify-content:flex-end;margin-top:4px;">
-              <button type="button" class="btn-quick-add" data-reorder="${idx}">↻ Reorder</button>
-            </div>
-          </div>
-        `).join('');
+          `;
+        }).join('');
       }
 
       function closeAllOverlays() {
@@ -4223,6 +4336,11 @@
       });
 
       $('#closeTrackerModal').addEventListener('click', closeAllOverlays);
+      $('#cancelOrderBtn').addEventListener('click', cancelCurrentOrder);
+      $('#foodRatingStars').addEventListener('click', (e) => {
+        const star = e.target.closest('[data-rating]');
+        if (star) rateCurrentOrder(Number(star.dataset.rating));
+      });
 
       els.simPauseBtn.addEventListener('click', () => {
         state.tracker.paused = !state.tracker.paused;
